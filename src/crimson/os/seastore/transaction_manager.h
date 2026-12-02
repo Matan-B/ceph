@@ -1008,9 +1008,8 @@ public:
    * holding the gate. Reservations are serialized.
    */
   seastar::future<> reserve_writer_usage(io_usage_t usage) {
-    return seastar::with_semaphore(reserve_lock, 1, [this, usage] {
-      return epm->reserve_projected_usage(usage);
-    });
+    auto units = co_await seastar::get_units(reserve_lock, 1);
+    co_await epm->reserve_projected_usage(usage);
   }
 
   void release_writer_usage(const io_usage_t &usage) {

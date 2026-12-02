@@ -3611,43 +3611,41 @@ seastar::future<> SeaStore::Shard::write_meta(
   // For TM::submit_transaction()
   ++(shard_stats.processing_inlock_io_num);
 
-  // Reserve before taking the writer gate, see writer_gate_t.
-  return seastar::do_with(
-    estimate_writer_usage(key.size() + value.size(), 1),
-    [this, &key, &value](auto &usage)
-  {
-    return transaction_manager->reserve_writer_usage(usage
-    ).then([this, &key, &value, &usage] {
-      return repeat_eagain([this, &key, &value, &usage] {
-        ++(shard_stats.repeat_io_num);
-
-        return transaction_manager->with_transaction_intr(
-          Transaction::src_t::MUTATE,
-          "write_meta",
-          CACHE_HINT_NOCACHE,
-          [this, &key, &value, &usage](auto& t)
-        {
-          LOG_PREFIX(SeaStoreS::write_meta);
-          DEBUGT("key={} value={} ...", t, key, value);
-          return transaction_manager->update_root_meta(
-            t, key, value
-          ).si_then([this, &t, &usage] {
-            return transaction_manager->submit_transaction(t, &usage);
-          });
-        });
-      }).handle_error(
-        crimson::ct_error::assert_all("Invalid error in SeaStoreS::write_meta")
-      );
-    }).finally([this, &usage] {
-      transaction_manager->release_writer_usage(usage);
-    });
-  }).finally([this] {
+  auto done = seastar::defer([this] {
     assert(shard_stats.pending_io_num);
     --(shard_stats.pending_io_num);
     // XXX: it's wrong to assume no failure,
     // but failure leads to fatal error
     --(shard_stats.processing_postlock_io_num);
   });
+
+  // Reserve before taking the writer gate, see writer_gate_t.
+  const auto usage = estimate_writer_usage(key.size() + value.size(), 1);
+  co_await transaction_manager->reserve_writer_usage(usage);
+  auto release_usage = seastar::defer([this, usage] {
+    transaction_manager->release_writer_usage(usage);
+  });
+
+  co_await repeat_eagain([this, &key, &value, &usage] {
+    ++(shard_stats.repeat_io_num);
+
+    return transaction_manager->with_transaction_intr(
+      Transaction::src_t::MUTATE,
+      "write_meta",
+      CACHE_HINT_NOCACHE,
+      [this, &key, &value, &usage](auto& t)
+    {
+      LOG_PREFIX(SeaStoreS::write_meta);
+      DEBUGT("key={} value={} ...", t, key, value);
+      return transaction_manager->update_root_meta(
+        t, key, value
+      ).si_then([this, &t, &usage] {
+        return transaction_manager->submit_transaction(t, &usage);
+      });
+    });
+  }).handle_error(
+    crimson::ct_error::assert_all("Invalid error in SeaStoreS::write_meta")
+  );
 }
 
 seastar::future<std::tuple<int, std::string>>

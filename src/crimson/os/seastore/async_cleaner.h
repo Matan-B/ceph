@@ -7,6 +7,7 @@
 
 #include <boost/intrusive/set.hpp>
 #include <seastar/core/condition-variable.hh>
+#include <seastar/core/coroutine.hh>
 #include <seastar/core/metrics_types.hh>
 #include <seastar/core/semaphore.hh>
 
@@ -322,11 +323,9 @@ public:
   seastar::future<units_t> maybe_acquire(
       Transaction::src_t src, bool is_weak) {
     if (!is_writer(src, is_weak)) {
-      return seastar::make_ready_future<units_t>(std::nullopt);
+      co_return std::nullopt;
     }
-    return acquire().then([](auto units) {
-      return units_t(std::move(units));
-    });
+    co_return co_await acquire();
   }
 
   void set_holder(const Transaction &t) {
