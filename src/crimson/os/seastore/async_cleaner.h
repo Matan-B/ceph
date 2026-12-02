@@ -293,33 +293,19 @@ std::ostream &operator<<(std::ostream &, const segments_info_t &);
 /**
  * writer_gate_t
  *
- * Single writer per shard. Every transaction that writes holds the gate
- * from creation until it commits: client batches, write_meta, mkfs, and
- * the background transactions (trim alloc, trim dirty, cleaner, promote,
- * demote). So no two writing transactions are ever in flight on a shard
- * together. READ and weak transactions never take it.
+ * Single writer per shard: every writing transaction (client batches,
+ * write_meta, mkfs and the background transactions) holds the gate from
+ * creation until it commits. READ and weak transactions never take it.
  *
- * Deadlock rule: a gate holder must never wait for background work, since
- * background transactions need the gate to make progress. Client writers
- * therefore reserve their projected usage before taking the gate, see
+ * A gate holder must never wait for background work, since background
+ * transactions need the gate to make progress. Client writers therefore
+ * reserve their projected usage before taking the gate, see
  * TransactionManager::reserve_writer_usage().
  *
- * The gate is FIFO, so a background transaction delays the client batches
- * queued behind it for as long as it holds the gate.
- *
- * An allocation that fails while holding the gate aborts instead of
- * waiting for background work to free space, see
- * TransactionManager::wait_background_for_alloc().
- * TODO: make that failure impossible instead of fatal:
- *       - the reservation taken before the gate must cover what the
- *         transaction can allocate, not only the cleaner and trimmer
- *         thresholds;
- *       - with a cold tier, hot space is freed by demote, which needs the
- *         gate too. Run a demote or clean turn before starting a writer
- *         that wouldn't fit, rather than inside it (the writer loop).
- * TODO: background transactions hold the gate across their disk reads
- *       (cleaner, promote/demote) and across up to
- *       max_backref_bytes_per_cycle of backref merging (trim alloc).
+ * TODO: an allocation that fails while holding the gate aborts, see
+ * TransactionManager::wait_background_for_alloc(). With a cold tier, hot
+ * space is freed by demote, which needs the gate too, so a demote or
+ * clean turn has to run before starting a writer that wouldn't fit.
  */
 class writer_gate_t {
 public:
@@ -333,7 +319,6 @@ public:
     return seastar::get_units(sem, 1);
   }
 
-  /// Takes the gate for a writer, a no-op for READ and weak transactions
   seastar::future<units_t> maybe_acquire(
       Transaction::src_t src, bool is_weak) {
     if (!is_writer(src, is_weak)) {
@@ -344,7 +329,6 @@ public:
     });
   }
 
-  /// t holds the gate from now until it commits
   void set_holder(const Transaction &t) {
     holder = t.get_trans_id();
   }
@@ -367,7 +351,6 @@ public:
 
   virtual shard_stats_t& get_shard_stats() = 0;
 
-  /// The shard writer gate, see writer_gate_t
   virtual writer_gate_t& get_writer_gate() = 0;
 
   /// Creates empty transaction
@@ -544,9 +527,8 @@ private:
         }
       );
     };
-    // A writer takes the gate before its transaction is created and keeps
-    // it until the transaction is done. The wait is wrapped in the errorator
-    // of the result, so the returned future type is unchanged.
+    // The gate wait is wrapped in the errorator of the result, so the
+    // returned future type is unchanged.
     using ret_t = decltype(run());
     using ertr_t = typename seastar::futurize<ret_t>::errorator_type;
     return ertr_t::make_errorator_future(

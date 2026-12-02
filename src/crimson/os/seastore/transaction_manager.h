@@ -622,11 +622,9 @@ public:
   /**
    * wait_background_for_alloc
    *
-   * An allocation failed without the device being full, so background work
-   * (cleaning, demoting) has to free space first. A writer holding the
-   * writer gate can't wait for it, since that background work needs the
-   * gate: the shard would hang. Abort instead, see writer_gate_t. The usage
-   * reserved before taking the gate should make this unreachable.
+   * A writer holding the writer gate can't wait for background work to free
+   * space, that work needs the gate: abort instead of hanging the shard.
+   * The usage reserved before taking the gate should make this unreachable.
    * Transactions without the gate (tests, tools) keep waiting.
    */
   auto wait_background_for_alloc(Transaction &t) {
@@ -994,12 +992,8 @@ public:
    *
    * Atomically submits transaction to persistence
    *
-   * reserved: the usage the caller already reserved through
-   * reserve_writer_usage() before taking the writer gate. The submit then
-   * never waits for space: what the reservation doesn't cover is reserved
-   * only if available right away, otherwise it is overcommitted. Without
-   * it, the submit reserves and may wait for background work, which a
-   * holder of the writer gate must not do (see writer_gate_t).
+   * reserved: usage already reserved through reserve_writer_usage(). The
+   * submit then never waits for space (see writer_gate_t).
    */
   using submit_transaction_iertr = base_iertr;
   submit_transaction_iertr::future<> submit_transaction(
@@ -1010,10 +1004,8 @@ public:
    * reserve_writer_usage
    *
    * Reserves the space a writer will consume, before it takes the writer
-   * gate. May wait for background reclamation, which needs the gate, so it
-   * must not be called while holding it. Reservations are serialized, so
-   * at most one writer waits for space at a time. Release with
-   * release_writer_usage() once the transaction is done.
+   * gate. May wait for background work, so it must not be called while
+   * holding the gate. Reservations are serialized.
    */
   seastar::future<> reserve_writer_usage(io_usage_t usage) {
     return seastar::with_semaphore(reserve_lock, 1, [this, usage] {
@@ -1508,13 +1500,8 @@ private:
 
   shard_stats_t& shard_stats;
 
-  /// Single writer per shard, see writer_gate_t
   writer_gate_t writer_gate;
-
-  /// Serializes reserve_writer_usage()
   seastar::semaphore reserve_lock{1};
-
-  /// Logged once: a writer committed without holding the writer gate
   bool warned_ungated_commit = false;
 
   bool can_drop_backref() const {

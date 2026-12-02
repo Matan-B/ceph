@@ -690,7 +690,6 @@ public:
     return background_process.reserve_projected_usage(usage);
   }
 
-  /// Reserves usage only if it is available right away, never waits
   bool try_reserve_projected_usage(const io_usage_t &usage) {
     return background_process.try_reserve_projected_usage(usage);
   }

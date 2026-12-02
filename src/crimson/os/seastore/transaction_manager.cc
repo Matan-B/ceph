@@ -677,11 +677,11 @@ TransactionManager::submit_transaction(
   auto dispatch_result = epm->dispatch_delayed_extents(t);
   auto projected_usage = dispatch_result.usage;
   if (reserved) {
-    // The caller reserved before taking the writer gate and must not wait
-    // for space now. Cover what its estimate missed only if it is available
-    // right away. Otherwise overcommit, relying on the headroom between the
-    // thresholds at which reservations block and the journal or device being
-    // actually full (e.g. with RBM, max_journal_bytes is half the journal).
+    // The caller holds the writer gate and must not wait for space. Cover
+    // what its estimate missed only if available right away, otherwise
+    // overcommit: reservations block at thresholds below the journal or
+    // device being actually full (e.g. RBM max_journal_bytes is half the
+    // journal).
     auto excess = [](std::size_t used, std::size_t have) {
       return used > have ? used - have : 0;
     };
@@ -865,8 +865,7 @@ TransactionManager::do_submit_transaction(
 {
   LOG_PREFIX(TransactionManager::do_submit_transaction);
   if (unlikely(!writer_gate.is_held_by(tref) && !warned_ungated_commit)) {
-    // Every writer should hold the writer gate, see writer_gate_t. Logged
-    // once, as tests and tools submit their own transactions directly.
+    // Logged once, tests and tools submit their own transactions directly.
     warned_ungated_commit = true;
     SUBERRORT(seastore_t, "committing without the writer gate, src={}",
               tref, tref.get_src());

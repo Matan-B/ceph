@@ -81,16 +81,11 @@ SET_SUBSYS(seastore);
 namespace crimson::os::seastore {
 
 namespace {
-// Upper bound of the space a writer may consume, reserved before it takes
-// the writer gate (see writer_gate_t). The exact projected usage is only
-// known once the transaction is built, under the gate, where it must not
-// wait for space any more. What the bound misses is reserved at submit if
-// available, otherwise overcommitted (see TransactionManager::
-// submit_transaction()).
-// Per op, allow for the metadata extents it may write as fresh extents
-// (e.g. split onode, lba or omap nodes).
-// TODO: derive from the extent sizes and what each op type can touch, and
-//       count ops whose journal size isn't bounded by their payload (clone).
+// Estimate of the space a writer may consume, reserved before it takes the
+// writer gate (see writer_gate_t) since the exact usage is only known once
+// the transaction is built. What it misses is handled in
+// TransactionManager::submit_transaction().
+// Per op, allow for the metadata extents it may write (split nodes).
 io_usage_t estimate_writer_usage(std::size_t bytes, std::size_t ops)
 {
   constexpr std::size_t METADATA_PER_OP = 16 << 10;
@@ -964,7 +959,6 @@ SeaStore::Shard::mkfs_managers()
   ++(shard_stats.pending_io_num);
   // For TM::submit_transaction()
   ++(shard_stats.processing_inlock_io_num);
-  // A writer: reserve, then hold the writer gate, see writer_gate_t.
   const auto usage = estimate_writer_usage(0, 1);
   co_await transaction_manager->reserve_writer_usage(usage);
   auto release_usage = seastar::defer([this, usage] {
@@ -2278,9 +2272,7 @@ seastar::future<> SeaStore::Shard::run_one_batch(
   --(shard_stats.waiting_throttler_io_num);
   ++(shard_stats.processing_inlock_io_num);
 
-  // Single writer per shard: reserve space first, then take the writer
-  // gate. Reserving may wait for background reclamation, which needs the
-  // gate, so it must not happen while holding it (see writer_gate_t).
+  // Reserve before taking the writer gate, see writer_gate_t.
   const auto usage = estimate_writer_usage(ctx.ext_transaction);
   auto t_pre_reserve = seastar::lowres_clock::now();
   co_await transaction_manager->reserve_writer_usage(usage);
